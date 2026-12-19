@@ -15,7 +15,7 @@ from io import BytesIO
 from pathlib import Path
 
 from elftools.elf.elffile import ELFFile
-from packaging.utils import parse_wheel_filename
+from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 from wheel.wheelfile import WheelFile
 
@@ -70,7 +70,7 @@ def check(blob, arch, v, module):
         if (
             magic != 0xFEEDFACF
             or cpu != {"x86_64": 0x1000007, "aarch64": 0x100000C}[arch]
-            or kind != 8
+            or kind != (8 if module else 2)
         ):
             raise ValueError("Mach-O architecture or type")
         pos = 32
@@ -80,14 +80,15 @@ def check(blob, arch, v, module):
             if cmd == 0x32:
                 versions.append(struct.unpack_from("<I", blob, pos + 12)[0])
             pos += size
-        if versions != [11 << 16] or b"_PyInit_" + module.encode() + b"\0" not in blob:
+        if versions != [11 << 16] or (
+            module and b"_PyInit_" + module.encode() + b"\0" not in blob
+        ):
             raise ValueError("deployment or init")
         return
     elf = ELFFile(BytesIO(blob))
-    if (
-        elf["e_machine"] != {"x86_64": "EM_X86_64", "aarch64": "EM_AARCH64"}[arch]
-        or elf["e_type"] != "ET_DYN"
-    ):
+    if elf["e_machine"] != {"x86_64": "EM_X86_64", "aarch64": "EM_AARCH64"}[
+        arch
+    ] or elf["e_type"] not in (("ET_DYN",) if module else ("ET_DYN", "ET_EXEC")):
         raise ValueError("architecture")
     syms = elf.get_section_by_name(".dynsym")
     if any(
@@ -95,7 +96,7 @@ def check(blob, arch, v, module):
         for s in syms.iter_symbols()
     ):
         raise ValueError("unresolved Rust personality")
-    if not any(
+    if module and not any(
         s.name == "PyInit_" + module and s["st_shndx"] != "SHN_UNDEF"
         for s in syms.iter_symbols()
     ):
@@ -130,19 +131,23 @@ def check(blob, arch, v, module):
                     raise ValueError(item.name)
 
 
-def compile_module(src, tmp, target, version, probe):
+def compile_project(src, tmp, target, version, probe):
     arch, v = TARGETS[target]
     inc, suffix = sdk(arch, version, v)
     tmp.mkdir(exist_ok=True)
-    cc = Path("/usr/bin/clang++")
+    cxx, cc = Path("/usr/bin/clang++"), Path("/usr/bin/clang")
     if v:
         triple = f"{arch}-unknown-linux-" + ("musl" if v == "musl" else f"gnu.2.{v}")
-        cc = tmp / "cxx"
-        cc.write_text(f'#!/bin/sh\nexec cargo portable c++ --target {triple} "$@"\n')
-        cc.chmod(0o755)
-    module = "_probe" if probe else "_core"
+        cxx, cc = tmp / "cxx", tmp / "cc"
+        for wrapper, driver in ((cc, "cc"), (cxx, "c++")):
+            wrapper.write_text(
+                f'#!/bin/sh\nexec cargo portable {driver} --target {triple} "$@"\n'
+            )
+            wrapper.chmod(0o755)
+    project = tmp / "project"
     if probe:
-        (tmp / "probe.cpp").write_text("""#include <nanobind/nanobind.h>
+        project.mkdir()
+        (project / "probe.cpp").write_text("""#include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
 #include <thread>
 #include <stdexcept>
@@ -153,35 +158,48 @@ NB_MODULE(_probe,m) {
  if(fail) throw std::runtime_error(s);
  return s;});
 }""")
-        body = "nanobind_add_module(_probe probe.cpp)"
+        (project / "CMakeLists.txt").write_text("""cmake_minimum_required(VERSION 3.18)
+project(probe LANGUAGES CXX)
+find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
+find_package(nanobind CONFIG REQUIRED)
+nanobind_add_module(_probe probe.cpp)
+""")
+        name, release = "probe", "0.1"
     else:
-        shutil.copytree(src / "src", tmp / "src")
-        cm = (src / "CMakeLists.txt").read_text()
-        body = cm[
-            cm.index("nanobind_add_module(_core") : cm.index("install(TARGETS _core")
-        ]
-    # cargo-portable 0.7.3 ARM64 compiler_builtins may reference a Rust
-    # personality. Pure C++ targets have no Rust cleanups (_URC_CONTINUE_UNWIND).
+        copy_project(src, project)
+        meta = tomllib.loads((src / "pyproject.toml").read_text())["project"]
+        name, release = meta["name"].replace("-", "_"), meta["version"]
+    # Keep the project's CMake graph. Record actual output paths after all
+    # subdirectories have configured, without running install-time stubgen.
     if arch == "aarch64" and v:
         (tmp / "personality.cpp").write_text(
             'extern "C" __attribute__((weak,visibility("hidden"))) int rust_eh_personality(...) { return 8; }'
         )
-        body += f"\ntarget_sources({module} PRIVATE personality.cpp)\n"
-    (tmp / "CMakeLists.txt").write_text(f'''cmake_minimum_required(VERSION 3.18)
-project(portal LANGUAGES CXX)
-set(CMAKE_CXX_STANDARD 17)
-find_package(Python REQUIRED COMPONENTS Interpreter)
-set(Python_VERSION {version})
-set(Python_VERSION_MINOR {version.split(".")[1]})
-set(Python_INCLUDE_DIRS "{inc}")
-set(Python_SOABI "{suffix[1:-3]}")
-set(Python_SOSABI abi3)
-add_library(Python::Module INTERFACE IMPORTED)
-set_property(TARGET Python::Module PROPERTY INTERFACE_INCLUDE_DIRECTORIES "{inc}")
-find_package(nanobind CONFIG REQUIRED)
-{body}
-''')
+    with (project / "CMakeLists.txt").open("a") as cm:
+        cm.write(r"""
+function(portal_collect dir)
+  get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(t IN LISTS targets)
+    get_target_property(kind "${t}" TYPE)
+    if(kind STREQUAL "MODULE_LIBRARY" OR kind STREQUAL "EXECUTABLE")
+      if(kind STREQUAL "MODULE_LIBRARY")
+        set_property(TARGET "${t}" PROPERTY SUFFIX "${PORTAL_SUFFIX}")
+      endif()
+      if(EXISTS "${PORTAL_ROOT}/personality.cpp")
+        target_sources("${t}" PRIVATE "${PORTAL_ROOT}/personality.cpp")
+      endif()
+      file(GENERATE OUTPUT "${PORTAL_ROOT}/${t}.artifact" CONTENT "$<TARGET_FILE:${t}>")
+    endif()
+  endforeach()
+  get_property(children DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  foreach(child IN LISTS children)
+    portal_collect("${child}")
+  endforeach()
+endfunction()
+portal_collect("${CMAKE_SOURCE_DIR}")
+""")
     import nanobind
+    import pybind11
 
     b = tmp / "b"
     run(
@@ -189,7 +207,7 @@ find_package(nanobind CONFIG REQUIRED)
         "-G",
         "Ninja",
         "-S",
-        tmp,
+        project,
         "-B",
         b,
         *(
@@ -202,70 +220,117 @@ find_package(nanobind CONFIG REQUIRED)
             ]
         ),
         f"-DCMAKE_SYSTEM_PROCESSOR={arch}",
-        f"-DCMAKE_CXX_COMPILER={cc}",
+        f"-DCMAKE_CXX_COMPILER={cxx}",
+        f"-DCMAKE_C_COMPILER={cc}",
         f"-DPython_EXECUTABLE={sys.executable}",
+        f"-DPython_INCLUDE_DIR={inc}",
+        f"-DPython3_INCLUDE_DIR={inc}",
+        f"-DPython3_EXECUTABLE={sys.executable}",
+        f"-DPORTAL_SUFFIX={suffix}",
+        f"-DPORTAL_ROOT={tmp}",
+        f"-DSKBUILD_SOABI={suffix[1:-3]}",
+        "-DSKBUILD=ON",
+        f"-DSKBUILD_PROJECT_NAME={name}",
+        f"-DSKBUILD_PROJECT_VERSION={release}",
+        f"-Dpybind11_DIR={pybind11.get_cmake_dir()}",
+        "-DPYBIND11_FINDPYTHON=ON",
+        "-DBUILD_TESTS=OFF",
+        "-DBUILD_EXAMPLES=OFF",
+        "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF",
         f"-Dnanobind_DIR={nanobind.cmake_dir()}",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_AR=" + shutil.which("llvm-ar"),
         "-DCMAKE_RANLIB=" + shutil.which("llvm-ranlib"),
     )
     run("cmake", "--build", b, "-j4")
-    so = b / (module + suffix)
-    check(so.read_bytes(), arch, v, module)
-    return so
+    outputs = {}
+    for manifest in tmp.glob("*.artifact"):
+        artifact = Path(manifest.read_text())
+        if not artifact.is_file():
+            continue
+        if artifact.name in outputs:
+            raise ValueError(f"ambiguous binary: {artifact.name}")
+        outputs[artifact.name] = artifact
+    if probe:
+        so = outputs["_probe" + suffix]
+        check(so.read_bytes(), arch, v, "_probe")
+    return outputs
+
+
+def copy_project(src, dest):
+    shutil.copytree(
+        src,
+        dest,
+        ignore=shutil.ignore_patterns(
+            ".git", ".venv*", "build", "dist", "__pycache__", "*.whl"
+        ),
+    )
+
+
+def binary(data):
+    return data[:4] in (
+        b"\x7fELF",
+        b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"\xca\xfe\xba\xbf",
+    ) or data.startswith(b"MZ")
+
+
+def extension(name):
+    return re.fullmatch(
+        r"([A-Za-z_]\w*)(?:\.(?:cpython-|cp\d)[^.]+)?\.(?:so|pyd)", Path(name).name
+    )
 
 
 def audit(path):
     _, _, _, tags = parse_wheel_filename(path.name)
     (tag,) = tags
     arch, v = TARGETS[tag.platform]
+    suffix = f".cpython-{tag.abi[2:]}-{platform_suffix(arch, v)}.so"
+    if tag.abi != tag.interpreter or not re.fullmatch(r"cp\d+", tag.abi):
+        raise ValueError("unsupported ABI")
+    modules = 0
     with WheelFile(str(path)) as z:
+        (metadata,) = [n for n in z.namelist() if n.endswith(".dist-info/WHEEL")]
         for n in z.namelist():
             blob = z.read(n)
-            if n.endswith("/WHEEL") and re.findall(
-                r"^Tag: (.*)$", blob.decode(), re.M
-            ) != [str(tag)]:
+            if n == metadata and re.findall(r"^Tag: (.*)$", blob.decode(), re.M) != [
+                str(tag)
+            ]:
                 raise ValueError("tag")
-        (so,) = [n for n in z.namelist() if n.endswith((".so", ".pyd", ".dylib"))]
-        if (
-            tag.abi != tag.interpreter
-            or so
-            != f"notshapely/_core.cpython-{tag.abi[2:]}-{platform_suffix(arch, v)}.so"
-        ):
-            raise ValueError("SOABI")
-        for name in (
-            "__init__.py",
-            "py.typed",
-            "_core/__init__.pyi",
-            "_core/extras.pyi",
-        ):
-            z.read("notshapely/" + name)
-        check(z.read(so), arch, v, "_core")
+            m = extension(n)
+            if m:
+                if not n.endswith(suffix):
+                    raise ValueError("SOABI")
+                check(blob, arch, v, m[1])
+                modules += 1
+            elif binary(blob):
+                check(blob, arch, v, None)
+    if not modules:
+        raise ValueError("missing CPython extension")
     print("static checks passed:", path)
 
 
-def pack(native, so, out, target, version, src):
+def pack(native, outputs, out, target, version):
     abi = "cp" + version.replace(".", "")
     tag = f"{abi}-{abi}-{target}"
+    suffix = f".cpython-{abi[2:]}-{platform_suffix(*TARGETS[target])}.so"
     path = out / (native.name.rsplit("-", 3)[0] + "-" + tag + ".whl")
     with zipfile.ZipFile(native) as z, WheelFile(str(path), "w") as w:
-        for file in sorted((src / "src/notshapely").iterdir()):
-            if file.suffix in (".py", ".md"):
-                w.write(str(file), "notshapely/" + file.name)
         for n in z.namelist():
-            if n.startswith("notshapely/") and n.endswith((".py", ".md")):
-                continue
-            if (
-                n.endswith("/RECORD")
-                or n.startswith("notshapely/_core.")
-                and n.endswith((".so", ".pyd"))
-            ):
+            if n.endswith(("/RECORD", "/RECORD.jws", "/RECORD.p7s")):
                 continue
             data = z.read(n)
-            if n.endswith("/WHEEL"):
+            m = extension(n)
+            if m or binary(data):
+                filename = m[1] + suffix if m else Path(n).name
+                if filename not in outputs:
+                    raise ValueError(f"no target replacement for {n}")
+                w.write(str(outputs[filename]), str(Path(n).with_name(filename)))
+                continue
+            if n.endswith(".dist-info/WHEEL"):
                 data = re.sub(rb"^Tag: .*$", b"Tag: " + tag.encode(), data, flags=re.M)
-            w.writestr(n, data)
-        w.write(str(so), "notshapely/" + so.name)
+            w.writestr(z.getinfo(n), data)
     audit(path)
     return path
 
@@ -296,11 +361,13 @@ def unpack_source(path, dest):
     return roots[0].parent
 
 
-def source_version(src):
+def identity(src):
     project = tomllib.loads((src / "pyproject.toml").read_text()).get("project", {})
-    if project.get("name") != "notshapely" or not project.get("version"):
-        raise ValueError("expected notshapely with a static project version")
-    return Version(project["version"])
+    if not project.get("name") or not project.get("version"):
+        raise ValueError("expected a static project name and version")
+    return canonicalize_name(project["name"], validate=True), Version(
+        project["version"]
+    )
 
 
 def build_inputs(a, tmp):
@@ -317,16 +384,14 @@ def build_inputs(a, tmp):
         if not native.is_file():
             raise FileNotFoundError(native)
         name, version, _, _ = parse_wheel_filename(native.name)
-        if name != "notshapely":
-            raise ValueError("only notshapely is supported")
         prefix = native.name.rsplit("-", 3)[0]
     if source:
         src = unpack_source(source, tmp / "source")
-        src_version = source_version(src)
-        if native and version != src_version:
+        src_name, src_version = identity(src)
+        if native and (name, version) != (src_name, src_version):
             raise ValueError("native wheel mismatch")
         if not native:
-            prefix = f"notshapely-{src_version}"
+            prefix = src_name.replace("-", "_") + f"-{src_version}"
     else:
         src = None
     abi = "cp" + a.python.replace(".", "")
@@ -341,7 +406,7 @@ def build_inputs(a, tmp):
         return None, None, []
     if not src:
         for ext in (".tar.gz", ".tgz", ".zip"):
-            candidate = native.with_name(f"{name}-{version}{ext}")
+            candidate = native.with_name(native.name.split("-")[0] + f"-{version}{ext}")
             if candidate.is_file():
                 break
         else:
@@ -349,18 +414,22 @@ def build_inputs(a, tmp):
                 "binary wheel needs C++ sources: supply --source DIR or matching .tar.gz alongside wheel"
             )
         src = unpack_source(candidate, tmp / "source")
-        if source_version(src) != version:
+        if identity(src) != (name, version):
             raise ValueError("native wheel mismatch")
+    if not (src / "CMakeLists.txt").is_file():
+        raise ValueError("expected CMakeLists.txt in the project root")
     if not native:
         host = tmp / "host"
-        shutil.copytree(
-            src,
+        copy_project(src, host)
+        run(
+            sys.executable,
+            "-m",
+            "build",
+            "-wnx",
+            "-Ccmake.define.BUILD_TESTS=OFF",
+            "-Ccmake.define.BUILD_EXAMPLES=OFF",
             host,
-            ignore=shutil.ignore_patterns(
-                ".git", ".venv", "build", "dist", "__pycache__", "*.whl"
-            ),
         )
-        run(sys.executable, "-m", "build", "-wnx", host)
         (native,) = (host / "dist").glob("*.whl")
         if native.name.rsplit("-", 3)[0] != prefix:
             raise ValueError("built wheel mismatch")
@@ -425,14 +494,14 @@ def main():
             if a.cmd == "sdk":
                 print(sdk(TARGETS[t][0], a.python, TARGETS[t][1]))
                 continue
-            so = compile_module(src, tmp / t, t, a.python, a.cmd == "probe")
+            outputs = compile_project(src, tmp / t, t, a.python, a.cmd == "probe")
             a.out.mkdir(parents=True, exist_ok=True)
             if a.cmd == "probe":
                 dest = a.out / t
                 dest.mkdir(exist_ok=True)
-                shutil.copy2(so, dest)
+                shutil.copy2(next(iter(outputs.values())), dest)
             else:
-                publish(pack(native, so, tmp, t, a.python, src), a.out)
+                publish(pack(native, outputs, tmp, t, a.python), a.out)
 
 
 if __name__ == "__main__":

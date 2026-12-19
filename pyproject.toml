@@ -2,7 +2,7 @@
 name = "wheel-portal"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["nanobind>=2.10", "build", "scikit-build-core>=0.10", "wheel", "pyelftools", "numpy", "packaging", "cmake>=3.31,<3.32", "ninja"]
+dependencies = ["nanobind>=2.10","pybind11>=2.12", "build", "scikit-build-core>=0.10", "wheel", "pyelftools", "numpy", "packaging", "cmake>=3.31,<3.32", "ninja"]
 [project.scripts]
 wheel-portable = "portal:main"
 [build-system]
@@ -10,3 +10,6 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 [tool.setuptools]
 py-modules = ["portal"]
+
+[project.optional-dependencies]
+geobuf = ["cubao-headers>=0.1.0"]

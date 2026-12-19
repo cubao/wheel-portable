@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.18)
+project(coordinates LANGUAGES CXX)
+find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
+find_package(nanobind CONFIG REQUIRED)
+find_package(pybind11 CONFIG REQUIRED)
+nanobind_add_module(_north north.cpp)
+pybind11_add_module(_east east.cpp)
+install(TARGETS _north _east LIBRARY DESTINATION coords)

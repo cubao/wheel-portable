@@ -5,8 +5,12 @@ nanobind, pybind11, or both. The package is called `wheel-portal` and the
 command is `wheel-portable`.
 
 The build runs on the host without executing target Python. On Apple Silicon,
-cargo-portable supplies the Linux compiler, linker, and C++ runtime. Apple
+[cargo-portable](https://github.com/messense/cargo-portable)
+supplies the Linux compiler, linker, and C++ runtime. Apple
 Clang builds the macOS targets. Docker is optional and used for Linux tests.
+
+Examples below use [notshapely](https://github.com/cubao/notshapely) for nanobind
+and [geobuf-cpp](https://github.com/cubao/geobuf-cpp) for pybind11.
 
 ## Quick start
 
@@ -173,7 +177,8 @@ For offline testing, put dependencies in `wheelhouse/deps` and set
 
 ## How the build works
 
-1. uv installs python-build-standalone under `PORTAL_CACHE`. The installed
+1. uv installs [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
+   under `PORTAL_CACHE`. The installed
    CLI defaults to `~/.cache/wheel-portal`, and the repository launcher uses
    `.tools/sdk`. The CLI checks target headers and reads `SOABI` and
    `EXT_SUFFIX` from literal values in `_sysconfigdata`. For local

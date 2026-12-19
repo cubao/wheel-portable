@@ -1,17 +1,17 @@
 [project]
-name = "wheel-portal"
+name = "wheel-portable"
 version = "0.1.0"
 description = "Cross-build CPython wheels for CMake projects using nanobind and pybind11"
 readme = "PYPI.md"
 requires-python = ">=3.10"
 dependencies = ["tomli>=2; python_version < '3.11'", "nanobind>=2.10","pybind11>=2.12", "build", "scikit-build-core>=0.10", "wheel", "pyelftools", "numpy", "packaging", "cmake>=3.31,<3.32", "ninja"]
 [project.scripts]
-wheel-portable = "portal:main"
+wheel-portable = "wheel_portable:main"
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 [tool.setuptools]
-py-modules = ["portal"]
+py-modules = ["wheel_portable"]
 
 [project.optional-dependencies]
 geobuf = ["cubao-headers>=0.1.0"]

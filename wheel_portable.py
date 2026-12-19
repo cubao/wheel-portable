@@ -23,7 +23,7 @@ from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 from wheel.wheelfile import WheelFile
 
-CACHE = Path(os.getenv("PORTAL_CACHE", Path.home() / ".cache/wheel-portal"))
+CACHE = Path(os.getenv("WHEEL_PORTABLE_CACHE", Path.home() / ".cache/wheel-portable"))
 TARGETS = {
     f"manylinux_2_{v}_{a}": (a, v) for a in ("x86_64", "aarch64") for v in (17, 28)
 }
@@ -222,26 +222,26 @@ nanobind_add_module(_probe probe.cpp)
         )
     with (project / "CMakeLists.txt").open("a") as cm:
         cm.write(r"""
-function(portal_collect dir)
+function(wheel_portable_collect dir)
   get_property(targets DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
   foreach(t IN LISTS targets)
     get_target_property(kind "${t}" TYPE)
     if(kind STREQUAL "MODULE_LIBRARY" OR kind STREQUAL "EXECUTABLE")
       if(kind STREQUAL "MODULE_LIBRARY")
-        set_property(TARGET "${t}" PROPERTY SUFFIX "${PORTAL_SUFFIX}")
+        set_property(TARGET "${t}" PROPERTY SUFFIX "${WHEEL_PORTABLE_SUFFIX}")
       endif()
-      if(EXISTS "${PORTAL_ROOT}/personality.cpp")
-        target_sources("${t}" PRIVATE "${PORTAL_ROOT}/personality.cpp")
+      if(EXISTS "${WHEEL_PORTABLE_ROOT}/personality.cpp")
+        target_sources("${t}" PRIVATE "${WHEEL_PORTABLE_ROOT}/personality.cpp")
       endif()
-      file(GENERATE OUTPUT "${PORTAL_ROOT}/${t}.artifact" CONTENT "$<TARGET_FILE:${t}>")
+      file(GENERATE OUTPUT "${WHEEL_PORTABLE_ROOT}/${t}.artifact" CONTENT "$<TARGET_FILE:${t}>")
     endif()
   endforeach()
   get_property(children DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
   foreach(child IN LISTS children)
-    portal_collect("${child}")
+    wheel_portable_collect("${child}")
   endforeach()
 endfunction()
-portal_collect("${CMAKE_SOURCE_DIR}")
+wheel_portable_collect("${CMAKE_SOURCE_DIR}")
 """)
     interpreter, nb_dir, pb_dir = cmake_python(tmp.parent, version, project)
 
@@ -270,8 +270,8 @@ portal_collect("${CMAKE_SOURCE_DIR}")
         f"-DPython_INCLUDE_DIR={inc}",
         f"-DPython3_INCLUDE_DIR={inc}",
         f"-DPython3_EXECUTABLE={interpreter}",
-        f"-DPORTAL_SUFFIX={suffix}",
-        f"-DPORTAL_ROOT={tmp}",
+        f"-DWHEEL_PORTABLE_SUFFIX={suffix}",
+        f"-DWHEEL_PORTABLE_ROOT={tmp}",
         f"-DSKBUILD_SOABI={suffix[1:-3]}",
         "-DSKBUILD=ON",
         f"-DSKBUILD_PROJECT_NAME={name}",

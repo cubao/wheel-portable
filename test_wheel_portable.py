@@ -6,12 +6,12 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-import portal
+import wheel_portable
 
 
 class Tests(unittest.TestCase):
     def test_wrong_python_abi(self):
-        with tempfile.TemporaryDirectory() as d, patch.object(portal, "CACHE", Path(d)):
+        with tempfile.TemporaryDirectory() as d, patch.object(wheel_portable, "CACHE", Path(d)):
             root = Path(d) / "cpython-3.12-linux-x86_64-gnu"
             inc = root / "include/python3.12"
             inc.mkdir(parents=True)
@@ -23,7 +23,7 @@ class Tests(unittest.TestCase):
                 "build_time_vars={'EXT_SUFFIX':'.cpython-312-darwin.so'}"
             )
             with self.assertRaisesRegex(ValueError, "ABI"):
-                portal.sdk("x86_64", "3.12", 28)
+                wheel_portable.sdk("x86_64", "3.12", 28)
 
     def test_builds(self):
         wheels = list(Path("wheelhouse").glob("*.whl"))
@@ -31,7 +31,7 @@ class Tests(unittest.TestCase):
             self.skipTest("build a wheel first")
         for wheel in wheels:
             with self.subTest(wheel=wheel):
-                portal.audit(wheel)
+                wheel_portable.audit(wheel)
 
     def test_linux_rejections(self):
         path = next(
@@ -42,13 +42,13 @@ class Tests(unittest.TestCase):
         with zipfile.ZipFile(path) as z:
             so = z.read(next(n for n in z.namelist() if n.endswith(".so")))
         with self.assertRaisesRegex(ValueError, "architecture"):
-            portal.check(so, "aarch64", 28, "_core")
+            wheel_portable.check(so, "aarch64", 28, "_core")
         with self.assertRaisesRegex(ValueError, "GLIBC"):
-            portal.check(so, "x86_64", 1, "_core")
+            wheel_portable.check(so, "x86_64", 1, "_core")
         with self.assertRaisesRegex(ValueError, "missing init"):
-            portal.check(so, "x86_64", 28, "other")
+            wheel_portable.check(so, "x86_64", 28, "other")
         with self.assertRaisesRegex(ValueError, "libX"):
-            portal.check(so.replace(b"libc.so.6", b"libX.so.6"), "x86_64", 28, "_core")
+            wheel_portable.check(so.replace(b"libc.so.6", b"libX.so.6"), "x86_64", 28, "_core")
 
 
 class BuildInputs(unittest.TestCase):
@@ -81,8 +81,8 @@ class BuildInputs(unittest.TestCase):
     def test_skip_before_host_build(self):
         self.args.project = self.src
         self.output.touch()
-        with patch.object(portal, "run") as run:
-            self.assertEqual(portal.build_inputs(self.args, self.root)[2], [])
+        with patch.object(wheel_portable, "run") as run:
+            self.assertEqual(wheel_portable.build_inputs(self.args, self.root)[2], [])
             run.assert_not_called()
 
     def test_partial_and_force(self):
@@ -90,11 +90,11 @@ class BuildInputs(unittest.TestCase):
         self.args.source = self.src
         self.args.target.extend([self.t, "manylinux_2_28_aarch64"])
         self.assertEqual(
-            portal.build_inputs(self.args, self.root)[2], ["manylinux_2_28_aarch64"]
+            wheel_portable.build_inputs(self.args, self.root)[2], ["manylinux_2_28_aarch64"]
         )
         self.args.force = True
         self.assertEqual(
-            portal.build_inputs(self.args, self.root)[2],
+            wheel_portable.build_inputs(self.args, self.root)[2],
             [self.t, "manylinux_2_28_aarch64"],
         )
 
@@ -102,9 +102,9 @@ class BuildInputs(unittest.TestCase):
         import shutil
 
         with self.assertRaisesRegex(ValueError, "C\\+\\+ sources"):
-            portal.build_inputs(self.args, self.root)
+            wheel_portable.build_inputs(self.args, self.root)
         shutil.make_archive(str(self.src), "gztar", self.root, self.src.name)
-        src, native, targets = portal.build_inputs(self.args, self.root)
+        src, native, targets = wheel_portable.build_inputs(self.args, self.root)
         self.assertTrue((src / "pyproject.toml").exists())
         self.assertEqual((native, targets), (self.wheel, [self.t]))
 
@@ -113,7 +113,7 @@ class BuildInputs(unittest.TestCase):
         with zipfile.ZipFile(path, "w") as z:
             z.writestr("../outside", "x")
         with self.assertRaises(ValueError):
-            portal.unpack_source(path, self.root / "extract")
+            wheel_portable.unpack_source(path, self.root / "extract")
         self.assertFalse((self.root / "outside").exists())
 
 
@@ -139,8 +139,8 @@ class GenericWheel(unittest.TestCase):
             ):
                 outputs[name] = root / name
                 outputs[name].write_bytes(b"\x7fELFtarget")
-            with patch.object(portal, "check") as check:
-                result = portal.pack(
+            with patch.object(wheel_portable, "check") as check:
+                result = wheel_portable.pack(
                     native, outputs, root, "manylinux_2_28_x86_64", "3.12"
                 )
                 self.assertEqual(
@@ -153,4 +153,4 @@ class GenericWheel(unittest.TestCase):
                 self.assertFalse(any("darwin" in n for n in z.namelist()))
             del outputs["tool"]
             with self.assertRaisesRegex(ValueError, "no target replacement"):
-                portal.pack(native, outputs, root, "manylinux_2_28_x86_64", "3.12")
+                wheel_portable.pack(native, outputs, root, "manylinux_2_28_x86_64", "3.12")

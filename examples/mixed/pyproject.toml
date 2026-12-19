@@ -3,7 +3,7 @@ requires = ["scikit-build-core", "nanobind", "pybind11"]
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "portal-example"
+name = "wheel-portable-example"
 version = "1.0.0"
 
 [tool.scikit-build]

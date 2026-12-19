@@ -1,8 +1,8 @@
-# Working on wheel-portal
+# Working on wheel-portable
 
 Use English for repository documentation, comments, CLI messages, examples,
-and commit messages. Keep the distribution name `wheel-portal` distinct
-from the CLI command `wheel-portable`.
+and commit messages. Use `wheel-portable` for the distribution and CLI,
+and `wheel_portable` for the Python module.
 
 ## Development
 
@@ -11,7 +11,7 @@ from the CLI command `wheel-portable`.
 - Use `uv venv --python 3.12` and `uv pip install -e .` for local development.
   Keep the CLI compatible with Python 3.10 and later.
 - Keep project-specific assumptions out of the build and audit paths in
-  `portal.py`. Use [examples/mixed](examples/mixed) to exercise multiple
+  `wheel_portable.py`. Use [examples/mixed](examples/mixed) to exercise multiple
   modules whose distribution and import names differ.
 
 ## Verification
@@ -22,8 +22,8 @@ build so an existing output cannot hide a regression.
 
 ```sh
 ./wheel-portable build examples/mixed --target manylinux_2_28_x86_64 --force
-./wheel-portable audit wheelhouse/portal_example-*-cp312-cp312-manylinux_2_28_x86_64.whl
-./verify.sh wheelhouse/portal_example-*-cp312-cp312-manylinux_2_28_x86_64.whl examples/mixed
+./wheel-portable audit wheelhouse/wheel_portable_example-*-cp312-cp312-manylinux_2_28_x86_64.whl
+./verify.sh wheelhouse/wheel_portable_example-*-cp312-cp312-manylinux_2_28_x86_64.whl examples/mixed
 ```
 
 The last command requires Docker. Report static checks and runtime tests

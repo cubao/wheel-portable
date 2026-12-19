@@ -8,5 +8,5 @@ fi
 if [ -d "$root/.tools/data" ]; then
     export CARGO_PORTABLE_DATA="${CARGO_PORTABLE_DATA:-$root/.tools/data}"
 fi
-export PORTAL_CACHE="${PORTAL_CACHE:-$root/.tools/sdk}"
-exec "$root/.venv/bin/python" "$root/portal.py" "$@"
+export WHEEL_PORTABLE_CACHE="${WHEEL_PORTABLE_CACHE:-$root/.tools/sdk}"
+exec "$root/.venv/bin/python" "$root/wheel_portable.py" "$@"

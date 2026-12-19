@@ -1,8 +1,7 @@
-# wheel-portal
+# wheel-portable
 
 Cross-build Linux and macOS wheels for CPython extensions written with
-nanobind, pybind11, or both. The package is called `wheel-portal` and the
-command is `wheel-portable`.
+nanobind, pybind11, or both. Install and run it as `wheel-portable`.
 
 The build runs on the host without executing target Python. On Apple Silicon,
 [cargo-portable](https://github.com/messense/cargo-portable)
@@ -19,7 +18,7 @@ Use Python 3.10 or later. Install uv, rustup, cargo-portable (tested with
 Install the Apple Command Line Tools for macOS targets.
 
 ```sh
-uv tool install wheel-portal
+uv tool install wheel-portable
 rustup target add x86_64-unknown-linux-gnu
 wheel-portable doctor
 wheel-portable probe --target manylinux_2_28_x86_64
@@ -137,18 +136,18 @@ rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unkn
 
 ### Mixed bindings
 
-[The mixed example](examples/mixed) ships as `portal-example` and imports as
+[The mixed example](examples/mixed) ships as `wheel-portable-example` and imports as
 `coords`. It implements `_north` with nanobind and `_east` with pybind11.
 
 ```sh
 ./wheel-portable build examples/mixed --target manylinux_2_28_x86_64
-./verify.sh wheelhouse/portal_example-*-cp312-cp312-manylinux_2_28_x86_64.whl examples/mixed
+./verify.sh wheelhouse/wheel_portable_example-*-cp312-cp312-manylinux_2_28_x86_64.whl examples/mixed
 ```
 
 ### geobuf-cpp
 
 The geobuf extra installs cubao-headers. For a standalone installation,
-run `uv tool install 'wheel-portal[geobuf]'`.
+run `uv tool install 'wheel-portable[geobuf]'`.
 
 ```sh
 uv pip install -e '.[geobuf]'
@@ -178,8 +177,8 @@ For offline testing, put dependencies in `wheelhouse/deps` and set
 ## How the build works
 
 1. uv installs [python-build-standalone](https://github.com/astral-sh/python-build-standalone)
-   under `PORTAL_CACHE`. The installed
-   CLI defaults to `~/.cache/wheel-portal`, and the repository launcher uses
+   under `WHEEL_PORTABLE_CACHE`. The installed
+   CLI defaults to `~/.cache/wheel-portable`, and the repository launcher uses
    `.tools/sdk`. The CLI checks target headers and reads `SOABI` and
    `EXT_SUFFIX` from literal values in `_sysconfigdata`. For local
    cargo-portable data, point `CARGO_PORTABLE_DATA` at the directory holding

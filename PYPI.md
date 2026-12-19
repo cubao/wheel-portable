@@ -1,4 +1,4 @@
-# wheel-portal
+# wheel-portable
 
 Cross-build CPython wheels for CMake projects using nanobind, pybind11, or both.
 The installed command is `wheel-portable`. Tested on Apple Silicon with Linux
@@ -11,7 +11,7 @@ LLVM (including clang, llvm-ar and llvm-ranlib) separately. Make sure the
 tools are on PATH. macOS targets require Apple Command Line Tools.
 
 ```sh
-uv tool install wheel-portal
+uv tool install wheel-portable
 rustup target add x86_64-unknown-linux-gnu
 wheel-portable doctor
 wheel-portable probe --python 3.10 --target manylinux_2_28_x86_64
@@ -36,7 +36,7 @@ host interpreter with the project's build requirements for CMake.
 
 Projects need a root CMakeLists.txt, static project name and version in
 pyproject.toml, and a working native wheel build. The host environment must
-include any extra build dependencies. Use `uv tool install --with PACKAGE wheel-portal`
+include any extra build dependencies. Use `uv tool install --with PACKAGE wheel-portable`
 to add one. The geobuf extra provides cubao-headers.
 
 Supported targets include manylinux 2.17 and 2.28 on x86_64 and aarch64,

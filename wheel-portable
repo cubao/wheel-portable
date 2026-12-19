@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+root=$(cd "$(dirname "$0")" && pwd)
+export PATH="$root/.venv/bin:$root/.tools/bin:/opt/homebrew/opt/llvm/bin:$PATH"
+if [ -d "$root/.tools/data" ]; then
+    export CARGO_PORTABLE_DATA="${CARGO_PORTABLE_DATA:-$root/.tools/data}"
+fi
+export PORTAL_CACHE="${PORTAL_CACHE:-$root/.tools/sdk}"
+exec "$root/.venv/bin/python" "$root/portal.py" "$@"

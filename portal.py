@@ -7,12 +7,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+import tomllib
 import zipfile
-from pathlib import Path
 from io import BytesIO
+from pathlib import Path
+
 from elftools.elf.elffile import ELFFile
 from packaging.utils import parse_wheel_filename
+from packaging.version import Version
 from wheel.wheelfile import WheelFile
 
 CACHE = Path(os.getenv("PORTAL_CACHE", Path.home() / ".cache/wheel-portal"))
@@ -266,8 +270,114 @@ def pack(native, so, out, target, version, src):
     return path
 
 
+def unpack_source(path, dest):
+    if path.is_dir():
+        return path.resolve()
+    dest.mkdir()
+    if path.name.endswith((".tar.gz", ".tgz")):
+        with tarfile.open(path, "r:gz") as archive:
+            for member in archive:
+                if not (member.isfile() or member.isdir()):
+                    raise ValueError(f"unsupported archive member: {member.name}")
+                archive.extract(member, dest, filter="data")
+    elif path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            for item in archive.infolist():
+                if not (dest / item.filename).resolve().is_relative_to(dest.resolve()):
+                    raise ValueError(f"unsafe archive path: {item.filename}")
+                archive.extract(item, dest)
+    else:
+        raise ValueError(f"expected source directory, .tar.gz, .tgz or .zip: {path}")
+    if (dest / "pyproject.toml").is_file():
+        return dest
+    roots = list(dest.glob("*/pyproject.toml"))
+    if len(roots) != 1:
+        raise ValueError("expected one project root containing pyproject.toml")
+    return roots[0].parent
+
+
+def source_version(src):
+    project = tomllib.loads((src / "pyproject.toml").read_text()).get("project", {})
+    if project.get("name") != "notshapely" or not project.get("version"):
+        raise ValueError("expected notshapely with a static project version")
+    return Version(project["version"])
+
+
+def build_inputs(a, tmp):
+    source = a.project
+    native = a.native_wheel
+    if source.suffix == ".whl":
+        if native:
+            raise ValueError("pass only one wheel")
+        native = source
+        source = a.source
+    elif a.source:
+        raise ValueError("--source is only for a .whl input")
+    if native:
+        if not native.is_file():
+            raise FileNotFoundError(native)
+        name, version, _, _ = parse_wheel_filename(native.name)
+        if name != "notshapely":
+            raise ValueError("only notshapely is supported")
+        prefix = native.name.rsplit("-", 3)[0]
+    if source:
+        src = unpack_source(source, tmp / "source")
+        src_version = source_version(src)
+        if native and version != src_version:
+            raise ValueError("native wheel mismatch")
+        if not native:
+            prefix = f"notshapely-{src_version}"
+    else:
+        src = None
+    abi = "cp" + a.python.replace(".", "")
+    targets = []
+    for t in dict.fromkeys(a.target):
+        output = a.out / f"{prefix}-{abi}-{abi}-{t}.whl"
+        if output.is_file() and not a.force:
+            print("skip existing:", output)
+        else:
+            targets.append(t)
+    if not targets:
+        return None, None, []
+    if not src:
+        for ext in (".tar.gz", ".tgz", ".zip"):
+            candidate = native.with_name(f"{name}-{version}{ext}")
+            if candidate.is_file():
+                break
+        else:
+            raise ValueError(
+                "binary wheel needs C++ sources: supply --source DIR or matching .tar.gz alongside wheel"
+            )
+        src = unpack_source(candidate, tmp / "source")
+        if source_version(src) != version:
+            raise ValueError("native wheel mismatch")
+    if not native:
+        host = tmp / "host"
+        shutil.copytree(
+            src,
+            host,
+            ignore=shutil.ignore_patterns(
+                ".git", ".venv", "build", "dist", "__pycache__", "*.whl"
+            ),
+        )
+        run(sys.executable, "-m", "build", "-wnx", host)
+        (native,) = (host / "dist").glob("*.whl")
+        if native.name.rsplit("-", 3)[0] != prefix:
+            raise ValueError("built wheel mismatch")
+    return src, native, targets
+
+
+def publish(path, out):
+    # Never leave a partial wheel that a later invocation might skip.
+    with tempfile.TemporaryDirectory(dir=out) as stage:
+        staged = Path(stage) / path.name
+        shutil.copy2(path, staged)
+        staged.replace(out / path.name)
+    print("built:", out / path.name)
+
+
 def main():
-    p = argparse.ArgumentParser()
+    p = argparse.ArgumentParser(prog="wheel-portable")
     sub = p.add_subparsers(required=True, dest="cmd")
     sub.add_parser("doctor")
     sub.add_parser("audit").add_argument("paths", type=Path, nargs="+")
@@ -276,11 +386,21 @@ def main():
         if cmd == "sdk":
             q.add_argument("fetch", choices=["fetch"])
         if cmd == "build":
-            q.add_argument("project", type=Path)
+            q.add_argument(
+                "project",
+                type=Path,
+                help="source directory, sdist (.tar.gz/.zip) or .whl",
+            )
+            q.add_argument("--source", type=Path, help="sources for a wheel input")
+            q.add_argument(
+                "--force", action="store_true", help="rebuild existing outputs"
+            )
             q.add_argument("--native-wheel", type=Path)
         q.add_argument("--python", default="3.12", choices=["3.12", "3.13", "3.14"])
         q.add_argument("--target", action="append", required=True, choices=TARGETS)
-        q.add_argument("--out", type=Path, default=Path("wheelhouse"))
+        q.add_argument(
+            "--out", "-o", "--output-dir", type=Path, default=Path("wheelhouse")
+        )
     a = p.parse_args()
     if a.cmd == "doctor":
         for exe in ("uv", "cmake", "ninja", "llvm-ar", "llvm-ranlib", "cargo-portable"):
@@ -295,26 +415,13 @@ def main():
         tmp = Path(d)
         src = None
         if a.cmd == "build":
-            src = a.project.resolve()
-            native = a.native_wheel
-            if not native:
-                host = tmp / "host"
-                shutil.copytree(
-                    src,
-                    host,
-                    ignore=shutil.ignore_patterns(
-                        ".git", ".venv", "build", "dist", "__pycache__"
-                    ),
-                )
-                run(sys.executable, "-m", "build", "-wnx", host)
-                (native,) = (host / "dist").glob("*.whl")
-            import tomllib
-
-            project = tomllib.loads((src / "pyproject.toml").read_text())["project"]
-            name, ver, *_ = parse_wheel_filename(native.name)
-            if name != "notshapely" or str(ver) != project["version"]:
-                raise ValueError("native wheel mismatch")
-        for t in dict.fromkeys(a.target):
+            try:
+                src, native, targets = build_inputs(a, tmp)
+            except (ValueError, OSError, tarfile.TarError, zipfile.BadZipFile) as e:
+                p.error(str(e))
+        else:
+            targets = dict.fromkeys(a.target)
+        for t in targets:
             if a.cmd == "sdk":
                 print(sdk(TARGETS[t][0], a.python, TARGETS[t][1]))
                 continue
@@ -325,7 +432,7 @@ def main():
                 dest.mkdir(exist_ok=True)
                 shutil.copy2(so, dest)
             else:
-                shutil.copy2(pack(native, so, tmp, t, a.python, src), a.out)
+                publish(pack(native, so, tmp, t, a.python, src), a.out)
 
 
 if __name__ == "__main__":

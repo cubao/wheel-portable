@@ -2,9 +2,50 @@
 
 在 Apple Silicon Mac 上把 notshapely 的 nanobind 扩展编译成 Linux 和 macOS wheel。Linux 由 cargo-portable 提供编译、链接和 C++ runtime。构建阶段只运行宿主 Python，Docker 仅用于验证 Linux 产物。
 
-## 复现
+## 独立使用
 
-本机已配好忽略提交的 .venv 和 .tools，直接从第二段开始。新 checkout 需要 uv、rustup、cargo-portable 0.7.3、LLVM 的 clang/llvm-ar/llvm-ranlib，以及 macOS Command Line Tools。把工具加入 PATH。脚本也会查找 Homebrew ARM64 的 LLVM。
+wheel-portal 是可单独安装的 Python 包，命令名是 `wheel-portable`。不需要相邻的 cargo-portable、nanobind、manylinux 或 python-build-standalone 源码仓库。提供完整 sdist 时也不用 checkout notshapely。当前只适配 notshapely 的 CMake 结构、扩展名和存根，不能用来重编任意 PyPI 包。
+
+独立安装需要宿主 Python 3.12+。在仓库根目录执行以下命令即可将 CLI 装进独立环境，随后可切换到其他目录使用。安装会拉取 Python 依赖。编译时还需要下文列出的外部工具和目标 SDK，首次运行可能联网。
+
+```sh
+uv tool install --python 3.12 .
+wheel-portable doctor
+```
+
+仓库内的 `./wheel-portable` 是开发启动脚本，使用本地 .venv 和 .tools。安装后的命令从 PATH 查找外部工具，SDK 默认缓存在 ~/.cache/wheel-portal，可用 PORTAL_CACHE 改路径。
+
+## 输入、输出和重复构建
+
+以下命令任选一种，假设 dist 中有同一次发布的 sdist 和一个原生 wheel。
+
+```sh
+# 源码目录
+wheel-portable build ./notshapely --target manylinux_2_28_x86_64 -o ./artifacts
+
+# sdist（也可用带 pyproject.toml 的 .tgz 或 .zip 源码包）
+wheel-portable build dist/notshapely-0.2.0.tar.gz \
+  --target manylinux_2_28_x86_64 --target manylinux_2_28_aarch64 \
+  --output-dir ./artifacts
+
+# wheel 提供元数据和存根，自动查找同目录同版本的 sdist
+wheel-portable build dist/notshapely-0.2.0-cp312-cp312-macosx_27_0_arm64.whl \
+  --target musllinux_1_2_x86_64 --out ./artifacts
+
+# 源码在别处时，显式指定目录或源码归档
+wheel-portable build dist/notshapely-0.2.0-cp312-cp312-macosx_27_0_arm64.whl \
+  --source ./notshapely --target manylinux_2_28_x86_64 -o ./artifacts --force
+```
+
+- 普通二进制 wheel 没有 C++ 源码。以 .whl 为入口时，优先使用 --source，否则按 .tar.gz、.tgz、.zip 的顺序查找同目录的包名-版本归档。缺少源码且有待构建目标时会报错。工具不会直接给已有二进制换平台标签。
+- 源码归档可直接包含项目文件，或包含一个顶层项目目录。仅使用可信来源，原生构建会运行项目脚本。tar 包只接受目录和普通文件。
+- `-o`、`--out` 和 `--output-dir` 等价，默认写入当前工作目录下的 wheelhouse，自动创建缺失目录。构建通过静态检查后才原子替换对应文件。
+- **默认按完整输出文件名跳过**。重复目标只处理一次。全部命中时不构建宿主 wheel、不下载目标 SDK、不运行 CMake。部分命中时只编译缺失目标。源码包入口仍需解包读取项目版本。
+- 这是 wheel 级复用，每次实际编译仍使用临时目录。工具不比较源码时间、内容或编译参数，也不自动校验已有文件。同版本修改源码、更新工具链或怀疑文件损坏时，请加 `--force`，或使用新输出目录。可用 `wheel-portable audit artifacts/*.whl` 单独检查。
+
+## 本地开发与复现
+
+本机已配好忽略提交的 .venv 和 .tools，直接从第二段开始。新 checkout 需要 uv、rustup、cargo-portable 0.7.3、LLVM 的 clang/llvm-ar/llvm-ranlib，以及 macOS Command Line Tools。把工具加入 PATH。项目固定使用 CMake 3.31 系列，以避免本机 CMake 4 默认选择不兼容的 SDK。脚本也会查找 Homebrew ARM64 的 LLVM。
 
 ```sh
 uv venv --python 3.12
@@ -26,7 +67,7 @@ rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unkn
 ./verify.sh wheelhouse/notshapely-*manylinux_2_28_x86_64.whl ../notshapely
 ```
 
-每个目标独立使用临时构建目录。通过检查后写入 wheelhouse，可用 --out 覆盖。构建失败时已完成的目标保留。仅在信任源码时运行构建。verify.sh 适用于 CPython 3.12 Linux，可用 IMAGE 指定验证镜像。可将测试依赖放入 wheelhouse/deps 并设置 PIP_NO_INDEX=1。
+构建失败时已完成的目标保留。仅在信任源码时运行构建。verify.sh 适用于 CPython 3.12 Linux，可用 IMAGE 指定验证镜像。可将测试依赖放入 wheelhouse/deps 并设置 PIP_NO_INDEX=1。
 
 ## 构建路径
 

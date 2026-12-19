@@ -1,7 +1,10 @@
 #!/bin/sh
 set -eu
 root=$(cd "$(dirname "$0")" && pwd)
-export PATH="$root/.venv/bin:$root/.tools/bin:/opt/homebrew/opt/llvm/bin:$PATH"
+export PATH="$root/.venv/bin:$root/.tools/bin:$PATH:/opt/homebrew/opt/llvm/bin"
+if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then
+    export CLANG="${CLANG:-/opt/homebrew/opt/llvm/bin/clang}"
+fi
 if [ -d "$root/.tools/data" ]; then
     export CARGO_PORTABLE_DATA="${CARGO_PORTABLE_DATA:-$root/.tools/data}"
 fi

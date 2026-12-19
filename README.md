@@ -6,7 +6,7 @@
 
 wheel-portal 是可单独安装的 Python 包，命令名是 `wheel-portable`。不需要相邻的 cargo-portable、nanobind、manylinux 或 python-build-standalone 源码仓库。提供完整 sdist 时也不用 checkout 项目仓库。
 
-独立安装需要宿主 Python 3.12+。在仓库根目录执行以下命令即可将 CLI 装进独立环境，随后可切换到其他目录使用。安装会拉取 Python 依赖。编译时还需要下文列出的外部工具和目标 SDK，首次运行可能联网。
+独立安装需要宿主 Python 3.10+。从 PyPI 安装可用 `uv tool install wheel-portal`。在仓库根目录执行以下命令即可将 CLI 装进独立环境，随后可切换到其他目录使用。安装会拉取 Python 依赖。编译时还需要下文列出的外部工具和目标 SDK，首次运行可能联网。
 
 ```sh
 uv tool install --python 3.12 .
@@ -14,6 +14,14 @@ wheel-portable doctor
 ```
 
 仓库内的 `./wheel-portable` 是开发启动脚本，使用本地 .venv 和 .tools。安装后的命令从 PATH 查找外部工具，SDK 默认缓存在 ~/.cache/wheel-portal，可用 PORTAL_CACHE 改路径。
+
+## Python 版本
+
+宿主 Python 最低 3.10。目标版本用 `--python` 指定，可选 3.10、3.11、3.12、3.13 和 3.14，默认仍为 3.12。可用版本取决于目标 SDK 和项目依赖。Python 3.10 通过 tomli 读取项目配置。宿主与目标小版本不同时，工具会用 uv 创建临时的同版本宿主解释器，安装绑定库和项目声明的构建依赖，使 CMake 能匹配解释器与目标头文件。
+
+```sh
+./wheel-portable build examples/mixed --python 3.10 --target manylinux_2_28_x86_64
+```
 
 ## 适用项目
 
@@ -42,7 +50,7 @@ uv pip install -e '.[geobuf]'
 ./verify.sh wheelhouse/pybind11_geobuf-*manylinux_2_28_x86_64.whl ../geobuf-cpp
 ```
 
-验证脚本在容器里复制测试目录和数据，允许测试写入临时文件。宿主源码始终只读。
+混合示例已在 3.10 和 3.12 宿主上分别生成 cp310 wheel，并在 Linux x86_64 Python 3.10 实际调用两个扩展。验证脚本在容器里复制测试目录和数据，允许测试写入临时文件。宿主源码始终只读。
 
 ## 输入、输出和重复构建
 
@@ -96,7 +104,7 @@ rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unkn
 ./verify.sh wheelhouse/notshapely-*manylinux_2_28_x86_64.whl ../notshapely
 ```
 
-构建失败时已完成的目标保留。仅在信任源码时运行构建。verify.sh 适用于 CPython 3.12 Linux，可用 IMAGE 指定验证镜像。可将测试依赖放入 wheelhouse/deps 并设置 PIP_NO_INDEX=1。
+构建失败时已完成的目标保留。仅在信任源码时运行构建。verify.sh 根据 Linux wheel 的 CPython 标签选择解释器，可用 IMAGE 指定验证镜像。可将测试依赖放入 wheelhouse/deps 并设置 PIP_NO_INDEX=1。
 
 ## 构建路径
 

@@ -1,0 +1,2 @@
+include verify.sh wheel-portable test_portal.py
+recursive-include examples/mixed *.py *.cpp *.toml CMakeLists.txt

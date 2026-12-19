@@ -9,7 +9,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 import zipfile
 from io import BytesIO
 from pathlib import Path
@@ -131,6 +135,47 @@ def check(blob, arch, v, module):
                     raise ValueError(item.name)
 
 
+def cmake_python(workspace, version, project):
+    # FindPython checks the interpreter and target headers for matching minors.
+    if version == f"{sys.version_info.major}.{sys.version_info.minor}":
+        import nanobind
+        import pybind11
+
+        return sys.executable, nanobind.cmake_dir(), pybind11.get_cmake_dir()
+    env = workspace / "cmake-python"
+    python = env / "bin/python"
+    if not python.exists():
+        run("uv", "venv", "--python", version, env)
+        config = project / "pyproject.toml"
+        requirements = (
+            tomllib.loads(config.read_text())
+            .get("build-system", {})
+            .get("requires", [])
+            if config.exists()
+            else []
+        )
+        run(
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            python,
+            "nanobind>=2.10",
+            "pybind11>=2.12",
+            *requirements,
+            cwd=project,
+        )
+    dirs = subprocess.check_output(
+        [
+            python,
+            "-c",
+            "import nanobind,pybind11;print(nanobind.cmake_dir());print(pybind11.get_cmake_dir())",
+        ],
+        text=True,
+    ).splitlines()
+    return python, *dirs
+
+
 def compile_project(src, tmp, target, version, probe):
     arch, v = TARGETS[target]
     inc, suffix = sdk(arch, version, v)
@@ -198,8 +243,7 @@ function(portal_collect dir)
 endfunction()
 portal_collect("${CMAKE_SOURCE_DIR}")
 """)
-    import nanobind
-    import pybind11
+    interpreter, nb_dir, pb_dir = cmake_python(tmp.parent, version, project)
 
     b = tmp / "b"
     run(
@@ -222,22 +266,22 @@ portal_collect("${CMAKE_SOURCE_DIR}")
         f"-DCMAKE_SYSTEM_PROCESSOR={arch}",
         f"-DCMAKE_CXX_COMPILER={cxx}",
         f"-DCMAKE_C_COMPILER={cc}",
-        f"-DPython_EXECUTABLE={sys.executable}",
+        f"-DPython_EXECUTABLE={interpreter}",
         f"-DPython_INCLUDE_DIR={inc}",
         f"-DPython3_INCLUDE_DIR={inc}",
-        f"-DPython3_EXECUTABLE={sys.executable}",
+        f"-DPython3_EXECUTABLE={interpreter}",
         f"-DPORTAL_SUFFIX={suffix}",
         f"-DPORTAL_ROOT={tmp}",
         f"-DSKBUILD_SOABI={suffix[1:-3]}",
         "-DSKBUILD=ON",
         f"-DSKBUILD_PROJECT_NAME={name}",
         f"-DSKBUILD_PROJECT_VERSION={release}",
-        f"-Dpybind11_DIR={pybind11.get_cmake_dir()}",
+        f"-Dpybind11_DIR={pb_dir}",
         "-DPYBIND11_FINDPYTHON=ON",
         "-DBUILD_TESTS=OFF",
         "-DBUILD_EXAMPLES=OFF",
         "-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF",
-        f"-Dnanobind_DIR={nanobind.cmake_dir()}",
+        f"-Dnanobind_DIR={nb_dir}",
         "-DCMAKE_BUILD_TYPE=Release",
         "-DCMAKE_AR=" + shutil.which("llvm-ar"),
         "-DCMAKE_RANLIB=" + shutil.which("llvm-ranlib"),
@@ -344,7 +388,23 @@ def unpack_source(path, dest):
             for member in archive:
                 if not (member.isfile() or member.isdir()):
                     raise ValueError(f"unsupported archive member: {member.name}")
-                archive.extract(member, dest, filter="data")
+                if hasattr(tarfile, "data_filter"):
+                    archive.extract(member, dest, filter="data")
+                else:
+                    # Older Python 3.10/3.11 patch releases lack extraction filters.
+                    output = (dest / member.name).resolve()
+                    if not output.is_relative_to(dest.resolve()):
+                        raise ValueError(f"unsafe archive path: {member.name}")
+                    if member.isdir():
+                        output.mkdir(parents=True, exist_ok=True)
+                    else:
+                        output.parent.mkdir(parents=True, exist_ok=True)
+                        with (
+                            archive.extractfile(member) as data,
+                            output.open("wb") as stream,
+                        ):
+                            shutil.copyfileobj(data, stream)
+                        output.chmod(member.mode & 0o755)
     elif path.suffix == ".zip":
         with zipfile.ZipFile(path) as archive:
             for item in archive.infolist():
@@ -465,7 +525,9 @@ def main():
                 "--force", action="store_true", help="rebuild existing outputs"
             )
             q.add_argument("--native-wheel", type=Path)
-        q.add_argument("--python", default="3.12", choices=["3.12", "3.13", "3.14"])
+        q.add_argument(
+            "--python", default="3.12", choices=["3.10", "3.11", "3.12", "3.13", "3.14"]
+        )
         q.add_argument("--target", action="append", required=True, choices=TARGETS)
         q.add_argument(
             "--out", "-o", "--output-dir", type=Path, default=Path("wheelhouse")
